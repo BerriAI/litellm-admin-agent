@@ -42,7 +42,7 @@ def identifier(value) -> bool:
     return isinstance(value, str) and 0 < len(value) <= 200 and all(ord(c) >= 32 for c in value)
 
 
-def create_web_app(settings, authorizer, runner, journal, connections=None, *, ready=None):
+def create_web_app(settings, authorizer, runner, journal, connections=None, *, ready=None, budget_approvals=None):
     if len(settings.service_token) < 32:
         raise ValueError("ADMIN_AGENT_SERVICE_TOKEN must have at least 32 characters")
     card = agent_card(settings.public_url)
@@ -159,4 +159,6 @@ def create_web_app(settings, authorizer, runner, journal, connections=None, *, r
     app.router.add_post("/a2a", send)
     if connections is not None:
         connections.add_routes(app)
+    if budget_approvals is not None:
+        budget_approvals.add_routes(app)
     return app

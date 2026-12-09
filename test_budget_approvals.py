@@ -1,0 +1,149 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from litellm_admin_agent.auth import AccessDenied, Principal
+from litellm_admin_agent.budget_approvals import BudgetApprovalHandler
+
+
+def _settings(**overrides):
+    defaults = {
+        "service_token": "a" * 32,
+        "workspace": "T_WORKSPACE",
+        "gateway_url": "https://gateway.example.com",
+    }
+    defaults.update(overrides)
+    return SimpleNamespace(**defaults)
+
+
+class FakeSlackClient:
+    def __init__(self):
+        self.posted = []
+        self.updated = []
+
+    async def chat_postMessage(self, **kwargs):
+        self.posted.append(kwargs)
+        return {"ok": True, "channel": kwargs["channel"], "ts": "1730000000.000100"}
+
+    async def chat_update(self, **kwargs):
+        self.updated.append(kwargs)
+        return {"ok": True}
+
+
+class FakeConnection:
+    def __init__(self, user_id: str, credential: str):
+        self.user_id = user_id
+        self.credential = credential
+
+
+class FakeConnections:
+    def __init__(self, mapping):
+        self.mapping = mapping
+
+    def get(self, slack_user: str):
+        return self.mapping[slack_user]
+
+
+class FakeAuthorizer:
+    def __init__(self, principal: Principal):
+        self.principal = principal
+
+    async def require_slack_admin(self, slack_user, slack_client, credential):
+        return self.principal
+
+
+class FakeResponse:
+    def __init__(self, status_code: int = 200):
+        self.status_code = status_code
+
+
+class FakeHttpClient:
+    def __init__(self, status_code: int = 200):
+        self.calls = []
+        self.status_code = status_code
+
+    async def post(self, url, *, headers=None, json=None, timeout=None):
+        self.calls.append((url, headers, json))
+        return FakeResponse(self.status_code)
+
+
+@pytest.mark.asyncio
+async def test_deliver_card_verifies_service_token_and_posts_to_slack():
+    config = _settings(service_token="a" * 32)
+    slack = FakeSlackClient()
+    handler = BudgetApprovalHandler(config, None, None, slack, FakeHttpClient())
+    app = web.Application()
+    handler.add_routes(app)
+
+    async with TestClient(TestServer(app)) as client:
+        unauth = await client.post("/internal/liteadmin/budget-approvals", json={"channel": "C123", "payload": {}})
+        assert unauth.status == 401
+
+        ok = await client.post(
+            "/internal/liteadmin/budget-approvals",
+            headers={"X-LiteLLM-Admin-Agent-Token": config.service_token},
+            json={
+                "channel": "C_TEAM_LEADS",
+                "request_id": "req-1",
+                "payload": {"text": "Budget Approval", "blocks": [{"type": "section"}]},
+            },
+        )
+        assert ok.status == 200
+        body = await ok.json()
+        assert body == {"ok": True, "channel": "C_TEAM_LEADS", "ts": "1730000000.000100"}
+        assert len(slack.posted) == 1
+        assert slack.posted[0]["channel"] == "C_TEAM_LEADS"
+
+
+@pytest.mark.asyncio
+async def test_handle_interaction_approves_with_admin_credential_and_updates_card():
+    config = _settings(workspace="T_WORKSPACE", gateway_url="https://gateway.example.com")
+    slack = FakeSlackClient()
+    http_client = FakeHttpClient(status_code=200)
+    principal = Principal(user_id="user-1", email="sarah@example.com", source="slack", external_id="U_LEAD")
+    connections = FakeConnections({"U_LEAD": FakeConnection("user-1", "litellm-admin-cred")})
+    handler = BudgetApprovalHandler(config, FakeAuthorizer(principal), connections, slack, http_client)
+
+    result = await handler.handle_interaction(
+        {
+            "team": {"id": "T_WORKSPACE"},
+            "user": {"id": "U_LEAD"},
+            "channel": {"id": "C_TEAM_LEADS"},
+            "message": {"ts": "1730000000.000100"},
+            "actions": [
+                {
+                    "action_id": "budget_approval_approve_1_5x",
+                    "value": json.dumps({"request_id": "req-42", "new_max_budget": 150.0}),
+                }
+            ],
+        }
+    )
+
+    assert result == {
+        "status": "approved",
+        "request_id": "req-42",
+        "reviewed_by": "sarah@example.com (slack:U_LEAD)",
+    }
+    assert len(http_client.calls) == 1
+    url, headers, body = http_client.calls[0]
+    assert url == "https://gateway.example.com/budget_approval/requests/req-42/approve"
+    assert headers == {"Authorization": "Bearer litellm-admin-cred"}
+    assert body == {
+        "reviewed_by": "sarah@example.com (slack:U_LEAD)",
+        "source": "slack",
+        "new_max_budget": 150.0,
+    }
+    assert len(slack.updated) == 1
+    assert slack.updated[0]["channel"] == "C_TEAM_LEADS"
+    assert slack.updated[0]["ts"] == "1730000000.000100"
+
+
+@pytest.mark.asyncio
+async def test_handle_interaction_rejects_wrong_workspace():
+    config = _settings(workspace="T_WORKSPACE")
+    handler = BudgetApprovalHandler(config, None, None, FakeSlackClient(), FakeHttpClient())
+    with pytest.raises(AccessDenied):
+        await handler.handle_interaction({"team": {"id": "T_OTHER"}, "user": {"id": "U_LEAD"}, "actions": []})
