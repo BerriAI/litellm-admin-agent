@@ -1,6 +1,7 @@
 """Virtual-key budget approval card delivery and interactive actions for LiteAdmin Slackbot."""
 from __future__ import annotations
 
+import base64
 import hmac
 import json
 import logging
@@ -11,8 +12,8 @@ from aiohttp import web
 from litellm_admin_agent.auth import AccessDenied, AuthorizationUnavailable
 from litellm_admin_agent.connections import ConnectionRequired
 
-_APPROVE_ACTIONS = frozenset({"budget_approval_approve_1_5x", "budget_approval_approve_2x"})
-_DENY_ACTIONS = frozenset({"budget_approval_deny"})
+_APPROVE_ACTIONS = frozenset({"budget_approval_approve_50pct", "budget_approval_approve_2x"})
+_DENY_ACTIONS = frozenset({"budget_approval_reject"})
 
 
 def _parse_action_value(raw: Any) -> tuple[str, float | None]:
@@ -87,10 +88,23 @@ class BudgetApprovalHandler:
             raise web.HTTPBadRequest(text="Expected JSON object")
         channel = body.get("channel")
         payload = body.get("payload")
+        request_id = body.get("request_id") if isinstance(body.get("request_id"), str) else "approval"
+        chart_png_base64 = body.get("chart_png_base64")
         if not isinstance(channel, str) or not channel.strip() or not isinstance(payload, dict):
             raise web.HTTPBadRequest(text="channel and payload are required")
         text = payload.get("text") if isinstance(payload.get("text"), str) else "Budget approval requested"
-        blocks = payload.get("blocks") if isinstance(payload.get("blocks"), list) else None
+        raw_blocks = payload.get("blocks") if isinstance(payload.get("blocks"), list) else None
+        chart_bytes: bytes | None = None
+        if isinstance(chart_png_base64, str) and chart_png_base64.strip():
+            try:
+                chart_bytes = base64.b64decode(chart_png_base64)
+            except (ValueError, TypeError):
+                chart_bytes = None
+        blocks = (
+            [b for b in raw_blocks if not (isinstance(b, dict) and b.get("type") == "image")]
+            if chart_bytes and raw_blocks is not None
+            else raw_blocks
+        )
         result = await self.slack_client.chat_postMessage(
             channel=channel.strip(),
             text=text,
@@ -98,8 +112,23 @@ class BudgetApprovalHandler:
             unfurl_links=False,
             unfurl_media=False,
         )
+        posted_channel = result.get("channel") or channel.strip()
+        posted_ts = result.get("ts")
+        chart_uploaded = False
+        if chart_bytes and hasattr(self.slack_client, "files_upload_v2"):
+            try:
+                await self.slack_client.files_upload_v2(
+                    channel=posted_channel,
+                    thread_ts=posted_ts,
+                    content=chart_bytes,
+                    filename=f"budget-usage-{request_id[:8]}.png",
+                    title="Virtual Key Usage Chart",
+                )
+                chart_uploaded = True
+            except Exception as exc:
+                logging.warning("Budget approval chart upload failed (%s)", type(exc).__name__)
         return web.json_response(
-            {"ok": True, "channel": result.get("channel"), "ts": result.get("ts")},
+            {"ok": True, "channel": posted_channel, "ts": posted_ts, "chart_uploaded": chart_uploaded},
             headers={"Cache-Control": "no-store"},
         )
 

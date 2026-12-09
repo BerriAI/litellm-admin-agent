@@ -1,3 +1,4 @@
+import base64
 import json
 from types import SimpleNamespace
 
@@ -23,10 +24,15 @@ class FakeSlackClient:
     def __init__(self):
         self.posted = []
         self.updated = []
+        self.uploaded = []
 
     async def chat_postMessage(self, **kwargs):
         self.posted.append(kwargs)
         return {"ok": True, "channel": kwargs["channel"], "ts": "1730000000.000100"}
+
+    async def files_upload_v2(self, **kwargs):
+        self.uploaded.append(kwargs)
+        return {"ok": True}
 
     async def chat_update(self, **kwargs):
         self.updated.append(kwargs)
@@ -82,20 +88,32 @@ async def test_deliver_card_verifies_service_token_and_posts_to_slack():
         unauth = await client.post("/internal/liteadmin/budget-approvals", json={"channel": "C123", "payload": {}})
         assert unauth.status == 401
 
+        fake_png = b"\x89PNG\r\n\x1a\nfake"
         ok = await client.post(
             "/internal/liteadmin/budget-approvals",
             headers={"X-LiteLLM-Admin-Agent-Token": config.service_token},
             json={
                 "channel": "C_TEAM_LEADS",
                 "request_id": "req-1",
-                "payload": {"text": "Budget Approval", "blocks": [{"type": "section"}]},
+                "chart_png_base64": base64.b64encode(fake_png).decode("ascii"),
+                "payload": {
+                    "text": "Budget Approval",
+                    "blocks": [
+                        {"type": "section"},
+                        {"type": "image", "image_url": "http://localhost:4000/chart.png", "alt_text": "chart"},
+                    ],
+                },
             },
         )
         assert ok.status == 200
         body = await ok.json()
-        assert body == {"ok": True, "channel": "C_TEAM_LEADS", "ts": "1730000000.000100"}
+        assert body == {"ok": True, "channel": "C_TEAM_LEADS", "ts": "1730000000.000100", "chart_uploaded": True}
         assert len(slack.posted) == 1
         assert slack.posted[0]["channel"] == "C_TEAM_LEADS"
+        assert [b["type"] for b in slack.posted[0]["blocks"]] == ["section"]
+        assert len(slack.uploaded) == 1
+        assert slack.uploaded[0]["content"] == fake_png
+        assert slack.uploaded[0]["thread_ts"] == "1730000000.000100"
 
 
 @pytest.mark.asyncio
@@ -115,7 +133,7 @@ async def test_handle_interaction_approves_with_admin_credential_and_updates_car
             "message": {"ts": "1730000000.000100"},
             "actions": [
                 {
-                    "action_id": "budget_approval_approve_1_5x",
+                    "action_id": "budget_approval_approve_50pct",
                     "value": json.dumps({"request_id": "req-42", "new_max_budget": 150.0}),
                 }
             ],
