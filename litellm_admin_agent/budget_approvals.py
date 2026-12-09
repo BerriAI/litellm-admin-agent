@@ -212,10 +212,10 @@ class BudgetApprovalHandler:
             result = await self.handle_interaction(payload)
         except AccessDenied:
             raise web.HTTPForbidden(text="Admin verification failed") from None
-        except AuthorizationUnavailable as exc:
-            raise web.HTTPBadGateway(text=str(exc)) from None
-        except ValueError as exc:
-            raise web.HTTPBadRequest(text=str(exc)) from None
+        except AuthorizationUnavailable:
+            raise web.HTTPBadGateway(text="Gateway rejected budget approval decision") from None
+        except ValueError:
+            raise web.HTTPBadRequest(text="Invalid budget approval action") from None
         return web.json_response(result, headers={"Cache-Control": "no-store"})
 
     async def handle_interaction(self, payload: dict[str, Any]) -> dict[str, Any]:
