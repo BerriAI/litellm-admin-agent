@@ -160,8 +160,81 @@ async def test_handle_interaction_approves_with_admin_credential_and_updates_car
 
 
 @pytest.mark.asyncio
-async def test_handle_interaction_rejects_wrong_workspace():
+async def test_handle_interaction_rejects_wrong_or_missing_workspace():
     config = _settings(workspace="T_WORKSPACE")
     handler = BudgetApprovalHandler(config, None, None, FakeSlackClient(), FakeHttpClient())
     with pytest.raises(AccessDenied):
         await handler.handle_interaction({"team": {"id": "T_OTHER"}, "user": {"id": "U_LEAD"}, "actions": []})
+    with pytest.raises(AccessDenied):
+        await handler.handle_interaction({"user": {"id": "U_LEAD"}, "actions": []})
+
+
+@pytest.mark.asyncio
+async def test_handle_interaction_rejects_path_traversal_request_id():
+    config = _settings(workspace="T_WORKSPACE")
+    handler = BudgetApprovalHandler(config, None, None, FakeSlackClient(), FakeHttpClient())
+    with pytest.raises(ValueError, match="Invalid request_id"):
+        await handler.handle_interaction(
+            {
+                "team": {"id": "T_WORKSPACE"},
+                "user": {"id": "U_LEAD"},
+                "actions": [
+                    {
+                        "action_id": "budget_approval_approve_50pct",
+                        "value": json.dumps({"request_id": "../../key/delete", "new_max_budget": 150.0}),
+                    }
+                ],
+            }
+        )
+
+
+@pytest.mark.asyncio
+async def test_receive_slack_interaction_verifies_hmac_signature():
+    import hashlib
+    import hmac
+    import time
+
+    secret = "signing-secret-for-test"
+    config = _settings(workspace="T_WORKSPACE", slack_signing_secret=secret)
+    slack = FakeSlackClient()
+    http_client = FakeHttpClient(status_code=200)
+    principal = Principal(user_id="user-1", email="sarah@example.com", source="slack", external_id="U_LEAD")
+    connections = FakeConnections({"U_LEAD": FakeConnection("user-1", "litellm-admin-cred")})
+    handler = BudgetApprovalHandler(config, FakeAuthorizer(principal), connections, slack, http_client)
+    app = web.Application()
+    handler.add_routes(app)
+
+    payload_bytes = json.dumps(
+        {
+            "team": {"id": "T_WORKSPACE"},
+            "user": {"id": "U_LEAD"},
+            "channel": {"id": "C_TEAM_LEADS"},
+            "message": {"ts": "1730000000.000100"},
+            "actions": [
+                {
+                    "action_id": "budget_approval_approve_2x",
+                    "value": json.dumps({"request_id": "req-99", "new_max_budget": 200.0}),
+                }
+            ],
+        }
+    ).encode("utf-8")
+    ts = str(int(time.time()))
+    sig = "v0=" + hmac.new(secret.encode(), f"v0:{ts}:{payload_bytes.decode()}".encode(), hashlib.sha256).hexdigest()
+
+    async with TestClient(TestServer(app)) as client:
+        bad = await client.post("/slack/interactions", data=payload_bytes, headers={"X-Slack-Request-Timestamp": ts, "X-Slack-Signature": "v0=bad"})
+        assert bad.status == 401
+
+        ok = await client.post(
+            "/slack/interactions",
+            data=payload_bytes,
+            headers={
+                "Content-Type": "application/json",
+                "X-Slack-Request-Timestamp": ts,
+                "X-Slack-Signature": sig,
+            },
+        )
+        assert ok.status == 200
+        body = await ok.json()
+        assert body["status"] == "approved"
+        assert body["request_id"] == "req-99"
