@@ -243,14 +243,16 @@ class BudgetApprovalHandler:
 
         reviewer = f"{principal.email} (slack:{slack_user})"
         is_approve = action_id in _APPROVE_ACTIONS
-        endpoint = "approve" if is_approve else "reject"
+        endpoint = "approve" if is_approve else "deny"
         gateway_url = self.settings.gateway_url.rstrip("/")
-        request_body: dict[str, Any] = {"reviewed_by": reviewer, "source": "slack"}
+        request_body: dict[str, Any] = {}
         if is_approve and new_max_budget is not None:
             request_body["new_max_budget"] = new_max_budget
+        elif not is_approve:
+            request_body["reason"] = f"Denied in Slack by {reviewer}"
 
         response = await self.http_client.post(
-            f"{gateway_url}/budget_approval/requests/{request_id}/{endpoint}",
+            f"{gateway_url}/management/v1/budget_increase_requests/{request_id}/{endpoint}",
             headers={"Authorization": f"Bearer {connection.credential}"},
             json=request_body,
             timeout=15,

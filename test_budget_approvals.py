@@ -147,13 +147,9 @@ async def test_handle_interaction_approves_with_admin_credential_and_updates_car
     }
     assert len(http_client.calls) == 1
     url, headers, body = http_client.calls[0]
-    assert url == "https://gateway.example.com/budget_approval/requests/req-42/approve"
+    assert url == "https://gateway.example.com/management/v1/budget_increase_requests/req-42/approve"
     assert headers == {"Authorization": "Bearer litellm-admin-cred"}
-    assert body == {
-        "reviewed_by": "sarah@example.com (slack:U_LEAD)",
-        "source": "slack",
-        "new_max_budget": 150.0,
-    }
+    assert body == {"new_max_budget": 150.0}
     assert len(slack.updated) == 1
     assert slack.updated[0]["channel"] == "C_TEAM_LEADS"
     assert slack.updated[0]["ts"] == "1730000000.000100"
