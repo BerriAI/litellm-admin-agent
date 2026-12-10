@@ -19,6 +19,7 @@
     "scopes": {
       "bot": [
         "chat:write",
+        "files:write",
         "im:history",
         "app_mentions:read",
         "channels:history",
@@ -30,6 +31,9 @@
     }
   },
   "settings": {
+    "interactivity": {
+      "is_enabled": true
+    },
     "event_subscriptions": {
       "bot_events": [
         "message.im",

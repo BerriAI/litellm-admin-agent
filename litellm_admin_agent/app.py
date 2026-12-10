@@ -21,6 +21,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 
 from litellm_admin_agent.agent import Settings, mcp_session
 from litellm_admin_agent.auth import AccessDenied, AdminAuthorizer, AuthorizationUnavailable, EnterpriseRequired
+from litellm_admin_agent.budget_approvals import BudgetApprovalHandler
 from litellm_admin_agent.core import Journal, SlackThreads, all_tools
 from litellm_admin_agent.connections import ConnectionRequired, ConnectionStore, Connections
 from litellm_admin_agent.engine import AgentBusy, AgentRunner
@@ -233,10 +234,15 @@ async def main():
             loop.add_signal_handler(sig, stop.set)
         async def ready():
             return runner.accepting and not stop.is_set() and (slack is None or await slack.is_connected())
+        budget_approvals = BudgetApprovalHandler(
+            settings, authorizer, connections, slack_client, auth_client
+        ) if slack_client else None
         try:
             if args.web:
                 from litellm_admin_agent.web import create_web_app
-                web_app = create_web_app(settings, authorizer, runner, journal, connections, ready=ready)
+                web_app = create_web_app(
+                    settings, authorizer, runner, journal, connections, ready=ready, budget_approvals=budget_approvals
+                )
                 server = web.AppRunner(web_app, access_log=None, shutdown_timeout=20)
                 await server.setup()
                 await web.TCPSite(server, "0.0.0.0", int(os.getenv("PORT", "10000"))).start()
