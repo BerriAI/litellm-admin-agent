@@ -234,3 +234,53 @@ async def test_receive_slack_interaction_verifies_hmac_signature():
         body = await ok.json()
         assert body["status"] == "approved"
         assert body["request_id"] == "req-99"
+
+
+@pytest.mark.asyncio
+async def test_receive_slack_interaction_returns_403_when_admin_has_no_connection():
+    import hashlib
+    import hmac
+    import time
+
+    from litellm_admin_agent.connections import ConnectionRequired
+
+    class DisconnectedConnections:
+        def get(self, slack_user: str):
+            raise ConnectionRequired()
+
+    secret = "signing-secret-for-test"
+    config = _settings(workspace="T_WORKSPACE", slack_signing_secret=secret)
+    http_client = FakeHttpClient(status_code=200)
+    principal = Principal(user_id="user-1", email="sarah@example.com", source="slack", external_id="U_LEAD")
+    handler = BudgetApprovalHandler(config, FakeAuthorizer(principal), DisconnectedConnections(), FakeSlackClient(), http_client)
+    app = web.Application()
+    handler.add_routes(app)
+
+    payload_bytes = json.dumps(
+        {
+            "team": {"id": "T_WORKSPACE"},
+            "user": {"id": "U_LEAD"},
+            "actions": [
+                {
+                    "action_id": "budget_approval_reject",
+                    "value": json.dumps({"request_id": "req-99"}),
+                }
+            ],
+        }
+    ).encode("utf-8")
+    ts = str(int(time.time()))
+    sig = "v0=" + hmac.new(secret.encode(), f"v0:{ts}:{payload_bytes.decode()}".encode(), hashlib.sha256).hexdigest()
+
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post(
+            "/slack/interactions",
+            data=payload_bytes,
+            headers={
+                "Content-Type": "application/json",
+                "X-Slack-Request-Timestamp": ts,
+                "X-Slack-Signature": sig,
+            },
+        )
+        assert response.status == 403
+        assert "connect" in (await response.text()).lower()
+    assert http_client.calls == []

@@ -15,6 +15,7 @@ from urllib.parse import parse_qs
 from aiohttp import web
 
 from litellm_admin_agent.auth import AccessDenied, AuthorizationUnavailable
+from litellm_admin_agent.connections import ConnectionRequired
 
 _APPROVE_ACTIONS = frozenset({"budget_approval_approve_50pct", "budget_approval_approve_2x"})
 _DENY_ACTIONS = frozenset({"budget_approval_reject"})
@@ -212,6 +213,8 @@ class BudgetApprovalHandler:
             result = await self.handle_interaction(payload)
         except AccessDenied:
             raise web.HTTPForbidden(text="Admin verification failed") from None
+        except ConnectionRequired:
+            raise web.HTTPForbidden(text="Connect your LiteLLM account in Slack, then try again") from None
         except AuthorizationUnavailable:
             raise web.HTTPBadGateway(text="Gateway rejected budget approval decision") from None
         except ValueError:
